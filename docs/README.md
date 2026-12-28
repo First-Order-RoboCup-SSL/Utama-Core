@@ -9,6 +9,7 @@ benchmark) and [field_day.md](../tutorials/field_day.md) (a test day with real r
 code comments cite but that were deleted are in git history.
 
 - [strategy.md](strategy.md): the strategy layer and its evaluation: the tactic-kernel model, referee restarts, lessons from past bugs, the debugging tools.
+- [cloud_evaluation.md](cloud_evaluation.md): evaluating a candidate on GitHub's machines.
 - [strategy_design.md](strategy_design.md): why the strategy layer is shaped as it is, and what was deliberately not built.
 - [signals.md](signals.md): every signal recorded about how a strategy plays, and the names of the pitch zones.
 - [referee.md](referee.md): the in-process referee, how its commands reach robots, the operator panel, and its rule-by-rule design decisions.

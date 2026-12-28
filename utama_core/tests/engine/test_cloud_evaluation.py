@@ -1,5 +1,5 @@
 """`cloud.py`: an evaluation split over machines gives `evaluate.py`'s own verdict. Matches, fingerprints
-and the catalog are stubbed by `test_evaluate_run.py`'s rig."""
+and the catalog are stubbed by `_evaluate_rig.py`."""
 
 from __future__ import annotations
 
@@ -10,10 +10,10 @@ import pytest
 
 from tools.evaluation import cloud, evaluate
 from utama_core.analysis import ratings
-from utama_core.tests.engine import test_evaluate_run
-from utama_core.tests.engine.test_evaluate_run import candidate_wins
+from utama_core.tests.engine import _evaluate_rig
+from utama_core.tests.engine._evaluate_rig import candidate_wins
 
-rig = test_evaluate_run.rig
+rig = _evaluate_rig.rig
 
 MACHINES = 4
 
@@ -29,7 +29,7 @@ def cloud_run(rig, tmp_path, monkeypatch):
     """Play an evaluation of "c" as the workflow does. Every machine has its own fingerprints, as another
     CPU has, and its own replay folder."""
     base = {"machine": "verdict"}
-    monkeypatch.setattr(test_evaluate_run._Graph, "base_fingerprint", lambda self, entries: base["machine"])
+    monkeypatch.setattr(_evaluate_rig.Graph, "base_fingerprint", lambda self, entries: base["machine"])
     results = tmp_path / "results"
 
     def on(machine, *argv):
@@ -69,7 +69,7 @@ def cloud_run(rig, tmp_path, monkeypatch):
 def test_the_verdict_is_evaluates_own_and_no_match_plays_twice(rig, cloud_run, tmp_path, monkeypatch, capsys, score):
     rig.score = score
     monkeypatch.setattr(evaluate, "REPLAY_BASE_PATH", tmp_path)
-    local = json.loads((rig.run("c") / "report.json").read_text())
+    local = json.loads((rig.run("c", "--verdict-only") / "report.json").read_text())
 
     cloud_run.play("screen")
     survived = cloud_run.survives(capsys)
@@ -85,7 +85,7 @@ def test_the_verdict_is_evaluates_own_and_no_match_plays_twice(rig, cloud_run, t
 
 
 def test_the_machines_together_play_a_stage_once_and_keep_each_pair_together(rig, cloud_run, tmp_path):
-    lineup = cloud.line_up(["c", "--players", str(tmp_path / "players.json")])
+    lineup = cloud.line_up(["c", "--verdict-only", "--players", str(tmp_path / "players.json")])
     fixtures = cloud.stage_fixtures(lineup, "screen")
     shares = [cloud.share(fixtures, lineup, i, MACHINES) for i in range(MACHINES)]
 
@@ -98,17 +98,17 @@ def test_the_machines_together_play_a_stage_once_and_keep_each_pair_together(rig
 
 
 def test_the_confirm_stage_is_the_fresh_seeds(rig, cloud_run, tmp_path):
-    lineup = cloud.line_up(["c", "--players", str(tmp_path / "players.json")])
+    lineup = cloud.line_up(["c", "--verdict-only", "--players", str(tmp_path / "players.json")])
     seeds = {seed for *_, seed in cloud.stage_fixtures(lineup, "confirm")}
     assert seeds == set(range(evaluate.CONFIRM_SEED, evaluate.CONFIRM_SEED + ratings.ROUNDS))
 
 
 def test_a_match_that_crashed_on_its_machine_is_played_by_the_verdict(rig, cloud_run):
-    rig.crash = {("b", "d")}
+    rig.crash = {("c", "d")}
     cloud_run.play("screen")
     rig.crash = set()
     report, replayed, _ = cloud_run.verdict()
-    assert replayed and {(a, b) for a, b, _ in replayed} == {("b", "d")}
+    assert replayed and {(a, b) for a, b, _ in replayed} == {("c", "d")}
     assert report["failed"] == []
 
 

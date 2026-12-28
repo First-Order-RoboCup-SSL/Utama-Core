@@ -33,9 +33,10 @@ if str(REPO_ROOT) not in sys.path:
 from tools.evaluation import (  # noqa: E402  (first: it sets one thread per match process)
     evaluate,
 )
+from tools.evaluation.match import _short_name  # noqa: E402
 from utama_core.analysis import ratings  # noqa: E402
 from utama_core.replay import match_results  # noqa: E402
-from utama_core.replay.fingerprint import _cpu_model  # noqa: E402
+from utama_core.replay.fingerprint import environment_pin  # noqa: E402
 
 STAGES = ("screen", "confirm")
 Fixture = tuple[str, str, int]
@@ -51,22 +52,17 @@ def line_up(argv: list[str]) -> evaluate.Lineup:
 def stage_fixtures(lineup: evaluate.Lineup, stage: str) -> list[Fixture]:
     """Every match `evaluate.py` could ask for in a stage."""
     first = 1 if stage == "screen" else ratings.ROUNDS + 1
-    return [
-        fixture
-        for k in range(first, first + ratings.ROUNDS)
-        for fixture in evaluate.round_fixtures(
-            k, lineup.candidates, lineup.reference, lineup.opponents(), evaluate.seed_of(k)
-        )
-    ]
+    return [f for k in range(first, first + ratings.ROUNDS) for f in lineup.fixtures(k, lineup.candidates)]
 
 
 def share(fixtures: list[Fixture], lineup: evaluate.Lineup, machine: int, machines: int) -> list[Fixture]:
     """The matches machine number `machine` (from 0) of `machines` plays. Every machine works out the same
-    split; the two matches of a paired diff stay together."""
-    compared = {*lineup.candidates, lineup.reference}
+    split; all matches against one opponent under one seed stay together, as the verdict compares them."""
     groups: dict[tuple, list[Fixture]] = {}
     for a, b, seed in fixtures:
-        others = {a, b} - compared
+        others = {a, b} - {*lineup.candidates, lineup.reference}
+        if len(others) == 2:  # today's champion, compared too, against an opponent
+            others -= {lineup.today}
         key = (seed, *others) if len(others) == 1 else (seed, a, b)
         groups.setdefault(key, []).append((a, b, seed))
     shares: list[list[Fixture]] = [[] for _ in range(machines)]
@@ -76,13 +72,14 @@ def share(fixtures: list[Fixture], lineup: evaluate.Lineup, machine: int, machin
 
 
 def play(lineup: evaluate.Lineup, fixtures: list[Fixture], out: Path, workers: int) -> None:
-    """Play `fixtures` into `out`: records/ (what `collect` reads), replays in the replay folder. A match
-    that crashes is reported and left out: `verdict` plays what is missing."""
+    """Play `fixtures` into `out`: records/ (what `collect` reads) and scores.md (for the run's page on
+    GitHub); replays go to the replay folder. A match that crashes is reported and left out: `verdict` plays what is missing.
+    """
     store = match_results.MatchResults(out / "records")
     out.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
     source = os.environ.get("GITHUB_RUN_ID", "cloud")
-    todo = []
+    todo, scores = [], []
     for a, b, seed in fixtures:
         run_dir = Path(evaluate.REPLAY_BASE_PATH) / "cloud" / f"seed_{seed}"
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -94,8 +91,10 @@ def play(lineup: evaluate.Lineup, fixtures: list[Fixture], out: Path, workers: i
             rec = result()
         except Exception as err:  # noqa: BLE001 -- one bad match must not lose the others
             print(f"::warning title=Match crashed::{name}: {err!r}", flush=True)
+            scores.append(f"| {name} | crashed |")
             return
         store.put(rec)
+        scores.append(f"| {name} | {rec['score_a']} - {rec['score_b']} |")
         print(f"{name}: {rec['score_a']} - {rec['score_b']} ({time.monotonic() - start:.0f} s)", flush=True)
 
     if workers == 1:  # in this process (tests)
@@ -106,7 +105,10 @@ def play(lineup: evaluate.Lineup, fixtures: list[Fixture], out: Path, workers: i
             futures = {pool.submit(evaluate.play_and_record, a, b, **kw): (a, b, kw["seed"]) for a, b, kw in todo}
             for future in as_completed(futures):
                 done(*futures[future], future.result)
-    (out / "machine.json").write_text(json.dumps({"cpu": _cpu_model(), "seconds": round(time.monotonic() - start)}))
+    (out / "scores.md").write_text("\n".join(["| Match | Score |", "|---|---|", *sorted(scores)]) + "\n")
+    (out / "machine.json").write_text(
+        json.dumps({"cpu": environment_pin()["cpu"], "seconds": round(time.monotonic() - start)})
+    )
 
 
 def collect(lineup: evaluate.Lineup, results: Path) -> int:
@@ -125,23 +127,17 @@ def collect(lineup: evaluate.Lineup, results: Path) -> int:
 
 
 def survives_screen(lineup: evaluate.Lineup) -> bool:
-    """`evaluate.py`'s rule over the stored screen, round by round as it applies it."""
+    """`evaluate.py`'s decision after each round of the stored screen, up to the first that settles it."""
     ledger = match_results.open_store(evaluate.REPLAY_BASE_PATH).load(lineup.env, fps=lineup.fps)
-    (candidate,), opponents = lineup.candidates, sorted(lineup.opponents())
-    for k in range(1, ratings.ROUNDS + 1):
-        upto = evaluate._with_seeds(ledger, evaluate.stage_seeds(k))
-        diffs, _ = evaluate.paired(upto, lineup.fps, candidate, lineup.reference, opponents)
-        verdict = ratings.decide(ratings.paired_test(diffs), k, confirming=False)
-        if verdict is not None:
-            return verdict == "confirm"
-    raise AssertionError("the screen always decides by its last round")
+    decisions = (lineup.judge(ledger, lineup.candidates[0], k)[1] for k in range(1, ratings.ROUNDS + 1))
+    return next(d for d in decisions if d is not None) == "confirm"
 
 
 def summary_markdown(report: dict, results: Path) -> str:
     """The run's page on GitHub: the verdict, the per-opponent table, and the machines."""
     ((candidate, r),) = report["candidates"].items()
     test = r[r["decided_in"]]
-    name, reference = evaluate._short_name(candidate), evaluate._short_name(report["reference"])
+    name, reference = _short_name(candidate), _short_name(report["reference"])
     meaning = {
         "better": f"it beats `{reference}`",
         "dropped": f"not promising against `{reference}`",
@@ -151,13 +147,13 @@ def summary_markdown(report: dict, results: Path) -> str:
         f"## {name}: {r['verdict'].upper()}",
         "",
         f"{meaning[0].upper()}{meaning[1:]}. Decided in the {r['decided_in']} after {r['rounds']} round(s): "
-        f"{evaluate._test_line(ratings.PairedTest(**test))}.",
+        f"{evaluate.describe_test(ratings.PairedTest(**test))}.",
         "",
         f"| Goal difference against | {name} | {reference} | Matches each |",
         "|---|---|---|---|",
     ]
     for opponent, row in r["per_opponent"].items():
-        label = opponent if opponent == "head-to-head" else evaluate._short_name(opponent)
+        label = opponent if opponent == "head-to-head" else _short_name(opponent)
         lines.append(f"| {label} | {row['candidate']:+d} | {row['champion']:+d} | {row['matches']} |")
     machines = [json.loads(p.read_text()) for p in sorted(results.rglob("machine.json"))]
     cpus = ", ".join(f"{n} x {cpu}" for cpu, n in Counter(m["cpu"] for m in machines).most_common())
@@ -184,7 +180,7 @@ def main(argv: list[str] | None = None) -> None:
         else:
             sub.add_argument("--results", type=Path, required=True, help="folder with every machine's --out")
     args = parser.parse_args(argv)
-    evaluate_argv = [args.candidate, *(["--players", args.players] if args.players else [])]
+    evaluate_argv = [args.candidate, "--verdict-only", *(["--players", args.players] if args.players else [])]
     lineup = line_up(evaluate_argv)
 
     if args.command == "play":
@@ -196,8 +192,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "survives":
         print(str(survives_screen(lineup)).lower())
         return
-    evaluate.main(evaluate_argv)
-    report = max(Path(evaluate.REPLAY_BASE_PATH).glob("eval_*/report.json"), key=lambda p: p.stat().st_mtime)
+    report = evaluate.main(evaluate_argv)
     (args.results / "summary.md").write_text(summary_markdown(json.loads(report.read_text()), args.results))
 
 

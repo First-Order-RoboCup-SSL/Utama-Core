@@ -13,17 +13,19 @@ permissions:
 
 env:
   CANDIDATE: riptide
-  MACHINES: 18 # as many as `machine` lists below; the free plan runs 20 jobs at once, for the whole organisation
   WORKERS: 4 # matches at once on one machine
 
 jobs:
   screen:
     name: screen ${{ matrix.machine }}
+    env:
+      STAGE: screen
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
+        # The free plan runs 20 jobs at once, for the whole organisation.
         machine: &machines [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
     steps: &play
       - uses: actions/checkout@v5
@@ -42,18 +44,20 @@ jobs:
 
       - name: Play this machine's matches
         run: |
-          pixi run python tools/evaluation/cloud.py play "$CANDIDATE" --stage "$GITHUB_JOB" \
-            --machine "${{ matrix.machine }}" --machines "$MACHINES" --workers "$WORKERS" --out results
+          pixi run python tools/evaluation/cloud.py play "$CANDIDATE" --stage "$STAGE" \
+            --machine "${{ strategy.job-index }}" --machines "${{ strategy.job-total }}" \
+            --workers "$WORKERS" --out results
+          cat results/scores.md >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v6
         with:
-          name: results-${{ github.job }}-${{ matrix.machine }}
+          name: results-${{ env.STAGE }}-${{ matrix.machine }}
           path: results/
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v6
         with:
-          name: replays-${{ github.job }}-${{ matrix.machine }}
+          name: replays-${{ env.STAGE }}-${{ matrix.machine }}
           path: replays/cloud/
           retention-days: 14
 
@@ -87,6 +91,8 @@ jobs:
 
   confirm:
     name: confirm ${{ matrix.machine }}
+    env:
+      STAGE: confirm
     needs: survives
     if: ${{ !cancelled() && needs.survives.outputs.survives == 'true' }}
     runs-on: ubuntu-latest

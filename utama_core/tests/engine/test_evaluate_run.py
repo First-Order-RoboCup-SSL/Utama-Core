@@ -1,88 +1,22 @@
 """`evaluate.py` end to end with matches, fingerprints and the catalog stubbed: which matches each round
 plays, what the match results store saves them from, and what the flags change.
 
-A player's fingerprint is its name plus a version number, so "editing" a strategy is bumping its
-version. `tests/replay/test_match_results.py` covers the store itself.
+The stubs are `_evaluate_rig.py`'s. `tests/replay/test_match_results.py` covers the store itself.
 """
 
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 
 from tools.evaluation import evaluate
 from tools.evaluation.match import MatchResult
 from utama_core.analysis import ratings
-from utama_core.replay import match_results
+from utama_core.tests.engine import _evaluate_rig
+from utama_core.tests.engine._evaluate_rig import CORE, candidate_wins
 
-CORE = ["a", "b", "d"]
-RESERVE = ["r1", "r2", "r3"]
-
-
-def candidate_wins(a, b, seed):
-    """The candidate "c" wins 2-0 whatever its colour; every other match is 1-0 to config_a."""
-    return (2, 0) if a == "c" else (0, 2) if b == "c" else (1, 0)
-
-
-class _Graph:
-    def __init__(self, rig):
-        self.rig = rig
-
-    def base_fingerprint(self, entries):
-        return "base"
-
-    def strategy_fingerprint(self, name):
-        if name.endswith(".strategy"):  # a frozen file: the code of the strategy it was built from, then
-            base = Path(name).stem.split("@")[0]
-            return f"{self.rig.frozen_version}-{base}"
-        return f"{self.rig.version[name]}-{name}"  # version first: the tool keeps 16 characters
-
-
-@pytest.fixture
-def rig(tmp_path, monkeypatch):
-    rig = type("Rig", (), {})()
-    rig.played, rig.kwargs = [], []
-    rig.version = {n: 0 for n in [*CORE, *RESERVE, "c"]}
-    rig.stats = {}  # (a, b) -> stats of that match
-    rig.on_play = None
-    rig.frozen_version = 0  # a frozen file's code is its strategy at version 0
-    rig.score = lambda a, b, seed: (1, 0)
-    rig.crash = set()  # (a, b) pairs whose match raises
-
-    def fake_run_match(a, b, run_dir=None, **kwargs):
-        rig.played.append((a, b, kwargs["sim_noise"].seed))
-        rig.kwargs.append(kwargs)
-        if rig.on_play is not None:
-            rig.on_play()
-        if (a, b) in rig.crash:
-            raise RuntimeError("rsim died")
-        score_a, score_b = rig.score(a, b, kwargs["sim_noise"].seed)
-        return MatchResult(
-            config_a=a, config_b=b, score_a=score_a, score_b=score_b, stats=rig.stats.get((a, b), {"x": 1})
-        )
-
-    players = tmp_path / "players.json"
-    players.write_text(json.dumps({"champion": "a", "core": CORE}))
-    monkeypatch.setattr(evaluate, "run_match", fake_run_match)
-    monkeypatch.setattr(evaluate, "REPLAY_BASE_PATH", tmp_path)
-    monkeypatch.setattr(evaluate, "CodeGraph", lambda: _Graph(rig))
-    monkeypatch.setattr(evaluate, "_CONFIG_NAMES", [*CORE, *RESERVE, "c"])
-    monkeypatch.setattr(evaluate, "WORKERS", 1)  # in this process, so the stubs apply
-    monkeypatch.setattr(evaluate, "at_ref", lambda name, ref: name)  # the reference: the core's own "a"
-    monkeypatch.setattr(evaluate, "latest_release", lambda: "v0")
-
-    def run(*argv):
-        rig.played.clear()
-        rig.kwargs.clear()
-        evaluate.main(["--players", str(players), *argv])
-        (run_dir,) = sorted(tmp_path.glob("eval_*"))[-1:]
-        return run_dir
-
-    rig.run = run
-    rig.store = match_results.open_store(tmp_path)
-    return rig
+rig = _evaluate_rig.rig
 
 
 def test_with_no_candidate_one_round_plays_every_pair_of_the_core(rig):
@@ -279,3 +213,19 @@ def test_the_candidate_is_also_measured_against_todays_champion_when_shared_code
 def test_no_second_estimate_when_todays_champion_is_the_reference(rig):
     run_dir = rig.run("c")  # the stub reference is "a" itself
     assert "vs_todays_champion" not in json.loads((run_dir / "report.json").read_text())["candidates"]["c"]
+
+
+def test_verdict_only_skips_opponents_against_each_other_and_changes_no_verdict(rig, tmp_path, monkeypatch):
+    # today's champion "a" differs from the reference, so the report compares the candidate with both
+    monkeypatch.setattr(evaluate, "at_ref", lambda name, ref: FROZEN_A)
+    rig.version["a"] = 1
+    rig.score = candidate_wins
+    full = json.loads((rig.run("c") / "report.json").read_text())["candidates"]["c"]
+    assert ("b", "d") in {(a, b) for a, b, _ in rig.played}
+
+    monkeypatch.setattr(evaluate, "REPLAY_BASE_PATH", tmp_path / "empty")  # nothing stored
+    rig.played.clear()
+    report = evaluate.main(["--players", str(tmp_path / "players.json"), "c", "--verdict-only"])
+    assert not {frozenset(("b", "d"))} & {frozenset((a, b)) for a, b, _ in rig.played}
+    quick = json.loads(report.read_text())["candidates"]["c"]
+    assert quick == full and "vs_todays_champion" in quick

@@ -8,6 +8,7 @@ With candidates (strategy names or `.strategy` files): rounds until each is bett
 
     --at REF   the reference is the champion as it was at git commit REF (default: the latest release tag)
     --all      every strategy in the catalog plays, not only the core
+    --verdict-only   skip the matches between two opponents: they are the health check, no verdict uses them
 
 How it works (players, rounds, the verdict, the match results store, the output folder):
 docs/strategy.md, "Evaluating a strategy". For a beginner: tutorials/first_strategy.md, step 9.
@@ -242,6 +243,22 @@ class Lineup:
     fps: dict[str, str]
     env: str
     env_args: dict
+    verdict_only: bool
+
+    def fixtures(self, k: int, candidates: list[str]) -> list[tuple[str, str, int]]:
+        """Round `k`'s matches with these candidates still open."""
+        fixtures = round_fixtures(k, candidates, self.reference, self.opponents(), seed_of(k))
+        if not self.verdict_only:
+            return fixtures
+        compared = {*self.candidates, self.reference, self.today}  # today's: the report's second estimate
+        return [f for f in fixtures if compared & {*f[:2]}]
+
+    def judge(self, ledger: dict, candidate: str, k: int) -> tuple[ratings.PairedTest, Optional[str]]:
+        """The test and the decision (`ratings.decide`) on `candidate` after round `k`, from the stored matches."""
+        upto = _with_seeds(ledger, stage_seeds(k))
+        test = ratings.paired_test(paired(upto, self.fps, candidate, self.reference, sorted(self.opponents()))[0])
+        confirming = k > ratings.ROUNDS
+        return test, ratings.decide(test, k - ratings.ROUNDS if confirming else k, confirming)
 
     def opponents(self) -> list[str]:
         """Everyone the candidates and the reference are compared against. Today's champion first: it
@@ -278,7 +295,7 @@ def line_up(args: argparse.Namespace) -> Lineup:
     dupes = same_code(everyone, fps)
     candidates, core, reserve = ([n for n in group if n not in dupes] for group in (candidates, core, reserve))
     fps = {n: fp for n, fp in fps.items() if n not in dupes}
-    return Lineup(reference, today, candidates, core, reserve, dupes, fps, env, env_args)
+    return Lineup(reference, today, candidates, core, reserve, dupes, fps, env, env_args, args.verdict_only)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -286,11 +303,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("candidates", nargs="*")
     parser.add_argument("--at", metavar="REF")
     parser.add_argument("--all", action="store_true")
+    parser.add_argument("--verdict-only", action="store_true")
     parser.add_argument("--players", type=Path, help=argparse.SUPPRESS)  # tests: another players.json
     return parser
 
 
-def main(argv: Optional[list[str]] = None) -> None:
+def main(argv: Optional[list[str]] = None) -> Path:
+    """Run the evaluation; returns its report.json."""
     args = build_parser().parse_args(argv)
     lineup = line_up(args)
     reference, today, candidates, core = lineup.reference, lineup.today, lineup.candidates, lineup.core
@@ -317,9 +336,9 @@ def main(argv: Optional[list[str]] = None) -> None:
         )
 
     open_ = list(candidates)
+    opponents = sorted(lineup.opponents())
     report: dict[str, dict] = {}
     rounds: list[dict] = []
-    opponents_so_far: set[str] = set()
     played = reused = 0
     failed: list[dict] = []
     executor = ProcessPoolExecutor(max_workers=WORKERS) if WORKERS > 1 else None
@@ -327,10 +346,8 @@ def main(argv: Optional[list[str]] = None) -> None:
         for k in range(1, 2 * ratings.ROUNDS + 1):
             if k > 1 and not open_:
                 break
-            opponents = lineup.opponents()
-            opponents_so_far |= set(opponents)
             seed = seed_of(k)
-            fixtures = round_fixtures(k, open_ if k > 1 else candidates, reference, opponents, seed)
+            fixtures = lineup.fixtures(k, open_)
             round_dir = run_dir / f"round_{k}"
             round_dir.mkdir(parents=True, exist_ok=True)
             recs: dict[tuple[str, str], tuple[dict, bool]] = {}
@@ -402,12 +419,11 @@ def main(argv: Optional[list[str]] = None) -> None:
 
             if candidates:
                 confirming = k > ratings.ROUNDS
-                ledger = _with_seeds(store.load(env, fps=fps), stage_seeds(k))
+                ledger = store.load(env, fps=fps)
                 for c in list(open_):
-                    test = ratings.paired_test(paired(ledger, fps, c, reference, sorted(opponents_so_far))[0])
+                    test, v = lineup.judge(ledger, c, k)
                     stage = "confirm" if confirming else "screen"
-                    print(f"after round {k} ({stage}): {_short_name(c):<28} {_test_line(test)}")
-                    v = ratings.decide(test, k - ratings.ROUNDS if confirming else k, confirming)
+                    print(f"after round {k} ({stage}): {_short_name(c):<28} {describe_test(test)}")
                     if v is None:
                         continue
                     report.setdefault(c, {})[stage] = _test_dict(test)
@@ -428,14 +444,14 @@ def main(argv: Optional[list[str]] = None) -> None:
         decided = r[r["decided_in"]]
         print(
             f"  {_short_name(c):<28} {r['verdict'].upper():<10} in the {r['decided_in']} after {r['rounds']} "
-            f"round(s): {_test_line(ratings.PairedTest(**decided))}"
+            f"round(s): {describe_test(ratings.PairedTest(**decided))}"
         )
         upto = _with_seeds(ledger, {seed_of(j) for j in range(1, r["rounds"] + 1)})
-        r["per_opponent"] = _per_opponent(upto, fps, c, reference, sorted(opponents_so_far))
+        r["per_opponent"] = _per_opponent(upto, fps, c, reference, opponents)
         if today in fps and today not in (c, reference):  # not the same code as the reference
-            test = ratings.paired_test(paired(upto, fps, c, today, sorted(opponents_so_far - {today}))[0])
+            test = ratings.paired_test(paired(upto, fps, c, today, [o for o in opponents if o != today])[0])
             r["vs_todays_champion"] = {"name": today, **_test_dict(test)}
-            print(f"    against today's {_short_name(today)} (same shared code): {_test_line(test)}")
+            print(f"    against today's {_short_name(today)} (same shared code): {describe_test(test)}")
         r["stalls"] = stall_coverage(upto, fps, c)
         print(f"    {'opponent':<26} {'candidate GD':>12} {'reference GD':>12} {'matches':>8} (same seed and colour)")
         for o, row in r["per_opponent"].items():
@@ -465,6 +481,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         )
     )
     print(f"\nReport: {out.relative_to(REPO_ROOT) if out.is_relative_to(REPO_ROOT) else out}")
+    return out
 
 
 # --- the verdict's arithmetic -----------------------------------------------------------------
@@ -480,7 +497,7 @@ def _test_dict(test: ratings.PairedTest) -> dict:
     return {"n": test.n, "mean": round(test.mean, 3), "se": round(test.se, 3), "p": round(test.p, 4)}
 
 
-def _test_line(test: ratings.PairedTest) -> str:
+def describe_test(test: ratings.PairedTest) -> str:
     return f"mean diff {test.mean:+.2f} ± {test.se:.2f} goals/match over {test.n} diffs, p {test.p:.3f}"
 
 
