@@ -6,6 +6,19 @@ matches of a stage at once, split over many machines. The verdict and the per-op
 run's page in the repo's Actions tab, the report and the replays under its artifacts. All of it is
 public, like the repo.
 
+## Run one
+
+1. Have the strategy on a branch, as `utama_core/strategy/<name>.py`: push it, or on GitHub's website
+   *Add file > Upload files* into that folder, onto a new branch. A branch made before this workflow existed
+   needs `main` merged in.
+2. *Actions > Cloud evaluation > Run workflow*: choose the branch, type `<name>`. You need write access to the repo.
+3. About 15 minutes later the verdict is at the bottom of the run's page; twice that for a candidate that
+   survives the screen.
+
+The machines are shared by the whole organisation: a second evaluation at the same time mostly waits.
+
+## What to know
+
 - **Same rule, same verdict.** The last job runs `evaluate.py` itself, on the results of all machines.
   A stage that is decided early has played matches it did not need.
 - **Different CPUs.** GitHub's machines are not all alike, and a match plays out slightly differently on

@@ -2,17 +2,20 @@
 # split over many machines (tools/evaluation/cloud.py). The verdict is on the run's page.
 name: Cloud evaluation
 
-# TODO: before merging to `main`, replace the push trigger with `workflow_dispatch` (the "Run workflow"
-# button, which GitHub shows only for files on `main`) and take CANDIDATE from its input.
+run-name: Evaluate ${{ inputs.candidate }} (${{ github.ref_name }})
+
 on:
-  push:
-    branches: [feature/cloud-evaluation]
+  workflow_dispatch: # the "Run workflow" button, on the branch chosen there
+    inputs:
+      candidate:
+        description: Strategy to evaluate (NAME of utama_core/strategy/NAME.py on that branch)
+        required: true
 
 permissions:
   contents: read
 
 env:
-  CANDIDATE: riptide
+  CANDIDATE: ${{ inputs.candidate }}
   WORKERS: 4 # matches at once on one machine
 
 jobs:
