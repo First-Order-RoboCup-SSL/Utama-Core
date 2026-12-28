@@ -229,6 +229,58 @@ def possession_backstop(stats: Optional[dict]) -> bool:
 # --- the run ----------------------------------------------------------------------------------
 
 
+@dataclasses.dataclass(frozen=True)
+class Lineup:
+    """Who plays an evaluation and under what: everything a match's identity depends on but its seed."""
+
+    reference: str
+    today: str  # today's champion, on today's shared code
+    candidates: list[str]
+    core: list[str]
+    reserve: list[str]
+    dupes: dict[str, str]  # left out: the same code as another player
+    fps: dict[str, str]
+    env: str
+    env_args: dict
+
+    def opponents(self) -> list[str]:
+        """Everyone the candidates and the reference are compared against. Today's champion first: it
+        then meets every other opponent in the candidates' colour."""
+        out = [p for p in [*self.core, *self.reserve] if p not in self.candidates and p != self.reference]
+        return sorted(out, key=lambda p: p != self.today)
+
+    def match_kwargs(self, a: str, b: str, seed: int) -> dict:
+        """`play_and_record`'s arguments for one match, but where it is written and for which run."""
+        noise = SimNoise.from_dict({**self.env_args["sim_noise"], "seed": seed})
+        run_kwargs = {**self.env_args, "sim_noise": noise}
+        return dict(a_fp=self.fps[a], b_fp=self.fps[b], env=self.env, seed=seed, **run_kwargs)
+
+
+def line_up(args: argparse.Namespace) -> Lineup:
+    setup = load_players(args.players) if args.players else load_players()
+    core = resolve_names(setup["core"])
+    reserve = [n for n in _CONFIG_NAMES if n not in core] if args.all else []
+    ref = args.at or latest_release()
+    reference = at_ref(resolve_names([champion_at(ref, setup["champion"])])[0], ref)
+    today = resolve_names([setup["champion"]])[0]
+    candidates = [c for c in resolve_names(args.candidates) if c != reference]
+
+    noise = SimNoise.from_dict(reference_noise()).to_dict()
+    noise.pop("seed", None)
+    env_args = {
+        "duration_seconds": MAX_MATCH_SECONDS,
+        "sim_noise": noise,
+    }
+    graph = CodeGraph()
+    env = match_results.environment(graph, **env_args)
+    everyone = list(dict.fromkeys([reference, *candidates, *core, *reserve]))
+    fps = {n: graph.strategy_fingerprint(n)[:16] for n in everyone}
+    dupes = same_code(everyone, fps)
+    candidates, core, reserve = ([n for n in group if n not in dupes] for group in (candidates, core, reserve))
+    fps = {n: fp for n, fp in fps.items() if n not in dupes}
+    return Lineup(reference, today, candidates, core, reserve, dupes, fps, env, env_args)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("candidates", nargs="*")
@@ -240,29 +292,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[list[str]] = None) -> None:
     args = build_parser().parse_args(argv)
-    setup = load_players(args.players) if args.players else load_players()
-    core = resolve_names(setup["core"])
-    reserve = [n for n in _CONFIG_NAMES if n not in core] if args.all else []
-    ref = args.at or latest_release()
-    reference = at_ref(resolve_names([champion_at(ref, setup["champion"])])[0], ref)
-    today = resolve_names([setup["champion"]])[0]  # today's champion, on today's shared code
-    candidates = [c for c in resolve_names(args.candidates) if c != reference]
-
-    noise = SimNoise.from_dict(reference_noise()).to_dict()
-    noise.pop("seed", None)
-    env_args = {
-        "duration_seconds": MAX_MATCH_SECONDS,
-        "sim_noise": noise,
-    }
-    graph = CodeGraph()
-    env = match_results.environment(graph, **env_args)
+    lineup = line_up(args)
+    reference, today, candidates, core = lineup.reference, lineup.today, lineup.candidates, lineup.core
+    fps, env = lineup.fps, lineup.env
     store = match_results.open_store(REPLAY_BASE_PATH)
-    everyone = list(dict.fromkeys([reference, *candidates, *core, *reserve]))
-    fps = {n: graph.strategy_fingerprint(n)[:16] for n in everyone}
-    for n, first in (dupes := same_code(everyone, fps)).items():
+    for n, first in lineup.dupes.items():
         print(f"{_short_name(n)} is left out: it is the same code as {_short_name(first)}")
-    candidates, core, reserve = ([n for n in group if n not in dupes] for group in (candidates, core, reserve))
-    fps = {n: fp for n, fp in fps.items() if n not in dupes}
 
     run_id = datetime.now(timezone.utc).strftime("eval_%Y%m%d_%H%M%S")
     while True:  # claim the folder: two runs (two worktrees) may start in the same second
@@ -277,11 +312,10 @@ def main(argv: Optional[list[str]] = None) -> None:
     def still_current(a: str, b: str) -> bool:
         """Store a played match only if the code it ran is still the code on disk."""
         now = CodeGraph()
-        return match_results.environment(now, **env_args) == env and all(
+        return match_results.environment(now, **lineup.env_args) == env and all(
             now.strategy_fingerprint(n)[:16] == fps[n] for n in (a, b)
         )
 
-    run_kwargs = {k: v for k, v in env_args.items() if k != "sim_noise"}
     open_ = list(candidates)
     report: dict[str, dict] = {}
     rounds: list[dict] = []
@@ -293,9 +327,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         for k in range(1, 2 * ratings.ROUNDS + 1):
             if k > 1 and not open_:
                 break
-            opponents = [p for p in [*core, *reserve] if p not in candidates and p != reference]
-            # today's champion first: it then meets every other opponent in the candidates' colour
-            opponents.sort(key=lambda p: p != today)
+            opponents = lineup.opponents()
             opponents_so_far |= set(opponents)
             seed = seed_of(k)
             fixtures = round_fixtures(k, open_ if k > 1 else candidates, reference, opponents, seed)
@@ -334,9 +366,7 @@ def main(argv: Optional[list[str]] = None) -> None:
                 failed.append({"round": k, "config_a": a, "config_b": b, "error": repr(err)})
 
             def submit(a: str, b: str, seed: int) -> tuple:
-                kw = dict(a_fp=fps[a], b_fp=fps[b], env=env, seed=seed, source=run_id, run_dir=round_dir)
-                kw.update(run_kwargs, sim_noise=SimNoise.from_dict({**noise, "seed": seed}))
-                return a, b, kw
+                return a, b, dict(source=run_id, run_dir=round_dir, **lineup.match_kwargs(a, b, seed))
 
             if executor is None:
                 for a, b, kw in (submit(*f) for f in todo):

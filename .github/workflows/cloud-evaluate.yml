@@ -1,0 +1,131 @@
+# Evaluates one candidate on GitHub's machines: `pixi run evaluate NAME`, with the matches of each stage
+# split over many machines (tools/evaluation/cloud.py). The verdict is on the run's page.
+name: Cloud evaluation
+
+# TODO: before merging to `main`, replace the push trigger with `workflow_dispatch` (the "Run workflow"
+# button, which GitHub shows only for files on `main`) and take CANDIDATE from its input.
+on:
+  push:
+    branches: [feature/cloud-evaluation]
+
+permissions:
+  contents: read
+
+env:
+  CANDIDATE: riptide
+  MACHINES: 18 # as many as `machine` lists below; the free plan runs 20 jobs at once, for the whole organisation
+  WORKERS: 4 # matches at once on one machine
+
+jobs:
+  screen:
+    name: screen ${{ matrix.machine }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: &machines [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+    steps: &play
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the reference is built from the latest release tag
+
+      - name: Set up pixi
+        uses: prefix-dev/setup-pixi@v0.8.3
+        with:
+          environments: default robosim
+
+      - name: Build the planner
+        run: |
+          pixi run build-planner
+          pixi run python -c "from utama_core.motion_planning.fastpathplanning.planner import HAS_CPP; assert HAS_CPP"
+
+      - name: Play this machine's matches
+        run: |
+          pixi run python tools/evaluation/cloud.py play "$CANDIDATE" --stage "$GITHUB_JOB" \
+            --machine "${{ matrix.machine }}" --machines "$MACHINES" --workers "$WORKERS" --out results
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: results-${{ github.job }}-${{ matrix.machine }}
+          path: results/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: replays-${{ github.job }}-${{ matrix.machine }}
+          path: replays/cloud/
+          retention-days: 14
+
+  survives:
+    needs: screen
+    if: ${{ !cancelled() }} # a lost machine's matches are played by the verdict job
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      survives: ${{ steps.decide.outputs.survives }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up pixi
+        uses: prefix-dev/setup-pixi@v0.8.3
+        with:
+          environments: default robosim
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: results-*
+          path: results
+
+      - name: Does the candidate survive the screen?
+        id: decide
+        run: |
+          survives=$(pixi run python tools/evaluation/cloud.py survives "$CANDIDATE" --results results)
+          echo "survives=$survives" | tee -a "$GITHUB_OUTPUT"
+
+  confirm:
+    name: confirm ${{ matrix.machine }}
+    needs: survives
+    if: ${{ !cancelled() && needs.survives.outputs.survives == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: *machines
+    steps: *play
+
+  verdict:
+    needs: [survives, confirm]
+    if: ${{ !cancelled() && needs.survives.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up pixi
+        uses: prefix-dev/setup-pixi@v0.8.3
+        with:
+          environments: default robosim
+
+      - name: Build the planner # for matches a machine failed to play
+        run: pixi run build-planner
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: results-*
+          path: results
+
+      - name: Verdict
+        run: |
+          pixi run python tools/evaluation/cloud.py verdict "$CANDIDATE" --results results
+          cat results/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: report
+          path: replays/eval_*/
