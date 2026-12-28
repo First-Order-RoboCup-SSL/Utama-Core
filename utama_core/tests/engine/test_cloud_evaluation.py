@@ -120,3 +120,11 @@ def test_no_results_at_all_is_an_error_not_a_verdict(cloud_run):
 def test_a_candidate_that_is_the_reference_is_refused(rig, tmp_path):
     with pytest.raises(SystemExit, match="One candidate"):
         cloud.line_up(["a", "--players", str(tmp_path / "players.json")])
+
+
+def test_results_from_another_commit_are_refused(cloud_run, monkeypatch):
+    monkeypatch.setenv("GITHUB_SHA", "old")
+    cloud_run.play("screen")
+    monkeypatch.setenv("GITHUB_SHA", "new")
+    with pytest.raises(SystemExit, match="other code"):
+        cloud_run.verdict()

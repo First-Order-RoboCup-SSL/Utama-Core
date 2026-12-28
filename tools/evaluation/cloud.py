@@ -106,18 +106,25 @@ def play(lineup: evaluate.Lineup, fixtures: list[Fixture], out: Path, workers: i
             for future in as_completed(futures):
                 done(*futures[future], future.result)
     (out / "scores.md").write_text("\n".join(["| Match | Score |", "|---|---|", *sorted(scores)]) + "\n")
-    (out / "machine.json").write_text(
-        json.dumps({"cpu": environment_pin()["cpu"], "seconds": round(time.monotonic() - start)})
-    )
+    machine = {
+        "cpu": environment_pin()["cpu"],
+        "seconds": round(time.monotonic() - start),
+        "commit": os.environ.get("GITHUB_SHA"),
+    }
+    (out / "machine.json").write_text(json.dumps(machine))
 
 
 def collect(lineup: evaluate.Lineup, results: Path) -> int:
     """Store every machine's records under this machine's ids. The players' names say who is who: every
-    machine must have run the same commit. Returns how many there were."""
+    machine must have run this machine's commit, or this stops. Returns how many there were."""
     store = match_results.open_store(evaluate.REPLAY_BASE_PATH)
     paths = sorted(results.rglob("records/*/*.json"))
     if not paths:
         raise SystemExit(f"No match results in {results}: did every machine fail?")
+    mine = os.environ.get("GITHUB_SHA")
+    commits = {json.loads(p.read_text())["commit"] for p in results.rglob("machine.json")}
+    if commits != {mine}:
+        raise SystemExit(f"These results are from other code: played at {commits}, this machine is at {mine}")
     for path in paths:
         rec = json.loads(path.read_text())
         a_fp, b_fp = lineup.fps[rec["a"]], lineup.fps[rec["b"]]

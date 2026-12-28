@@ -17,7 +17,6 @@ env:
 
 jobs:
   screen:
-    name: screen ${{ matrix.machine }}
     env:
       STAGE: screen
     runs-on: ubuntu-latest
@@ -25,8 +24,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The free plan runs 20 jobs at once, for the whole organisation.
-        machine: &machines [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+        # The free plan runs 20 jobs at once, for the whole organisation: leave some for everyone's tests.
+        # With 14 no machine plays more than 4 matches (WORKERS) of a stage's 54.
+        machine: &machines [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
     steps: &play
       - uses: actions/checkout@v5
         with:
@@ -90,7 +90,6 @@ jobs:
           echo "survives=$survives" | tee -a "$GITHUB_OUTPUT"
 
   confirm:
-    name: confirm ${{ matrix.machine }}
     env:
       STAGE: confirm
     needs: survives

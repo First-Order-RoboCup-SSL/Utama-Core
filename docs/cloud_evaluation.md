@@ -23,7 +23,9 @@ public, like the repo.
 - **More opponents or rounds.** Moving from one laptop to many machines means we can play more matches:
   `--all`, or a larger core.
 - **Our own server (AWS or another VM)** with a web page: sign in, upload a strategy, see the queue, the
-  estimated time and past evaluations. It costs money and upkeep; reasons to do it are matches too slow
-  here, regular waiting for free machines, verdicts that change with the CPU, or the repo going private.
+  estimated time and past evaluations. More evaluations could run at once: on GitHub's free plan the whole
+  organisation shares 20 jobs, and one evaluation takes 14, so a second one mostly waits. It costs money and
+  upkeep; reasons to do it are matches too slow here, regular waiting for free machines, verdicts that
+  change with the CPU, or the repo going private.
 - **To confirm: how necessary are health checks?** Evaluations here skip them. Should one always run, and
   should it be a CI step of its own (for example when shared code changes) instead of part of an evaluation?
