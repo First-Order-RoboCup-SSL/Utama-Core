@@ -1,5 +1,5 @@
-# Plays one full match on a GitHub machine and reports how long it took: the first step towards running
-# evaluations there. No verdict: for that, `pixi run evaluate NAME` (docs/strategy.md).
+# Plays the same full match 1, 2 and 4 times at once, on a GitHub machine each, and reports how long that
+# took: how many matches fit on one machine is the first step towards running evaluations there. No verdict: for that, `pixi run evaluate NAME` (docs/strategy.md).
 name: Cloud match
 
 # TODO: before merging to `main`, replace the push trigger with `workflow_dispatch` (the "Run workflow"
@@ -11,7 +11,7 @@ on:
 permissions:
   contents: read
 
-# TODO: this plays one match; `evaluate.py` plays up to 12 rounds of them. To run a whole evaluation here:
+# TODO: this plays one pairing; `evaluate.py` plays up to 12 rounds of them. To run a whole evaluation here:
 #   1. let evaluate.py list the matches of rounds 1-6 that the match results store doesn't hold;
 #   2. split that list over parallel jobs (`strategy: matrix`), each uploading its results;
 #   3. in a last job, merge the results into one store and run evaluate.py on it for the verdict;
@@ -19,11 +19,17 @@ permissions:
 # The store keeps results apart by CPU model, so 3 needs one shared label for GitHub's machines.
 jobs:
   match:
+    strategy:
+      fail-fast: false
+      matrix:
+        copies: [1, 2, 4]
+    name: ${{ matrix.copies }} at once
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
       YELLOW: breakwater
       BLUE: pendulum
+      COPIES: ${{ matrix.copies }}
       # As in evaluate.py: one thread per match process.
       OMP_NUM_THREADS: 1
       OPENBLAS_NUM_THREADS: 1
@@ -42,25 +48,28 @@ jobs:
           pixi run build-planner
           pixi run python -c "from utama_core.motion_planning.fastpathplanning.planner import HAS_CPP; assert HAS_CPP"
 
-      - name: Play the match
+      - name: Play the matches
         run: |
-          TIMEFORMAT='%R %U %S'
-          { time pixi run python -m tools.evaluation.match "$YELLOW" "$BLUE" --duration 1200 --out replays/cloud_match \
-            > match.txt 2> match.err ; } 2> time.txt || { cat match.txt match.err; exit 1; }
-          cat match.txt match.err
-          read -r wall user sys < time.txt
-          {
-            echo "### $(head -n 1 match.txt)"
-            echo
-            echo "| | |"
-            echo "|---|---|"
-            awk -v w="$wall" -v c="$user" -v s="$sys" 'BEGIN {
-              printf "| Time to play | %.1f min |\n| Cores used on average | %.2f |\n", w / 60, (c + s) / w }'
-            echo "| Machine | $(nproc --all) cores, $(sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -n 1) |"
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+          start=$(date +%s)
+          pids=()
+          for i in $(seq "$COPIES"); do
+            pixi run python -m tools.evaluation.match "$YELLOW" "$BLUE" --duration 1200 --out "replays/cloud_match/$i" \
+              > "match_$i.txt" 2>&1 &
+            pids+=($!)
+          done
+          failed=0
+          for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+          seconds=$(( $(date +%s) - start ))
+          tail -n +1 match_*.txt
+          [ "$failed" = 0 ]
+          cpu=$(sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -n 1)
+          scores=$(head -qn 1 match_*.txt | sort | uniq -c | sed 's/^ *//' | paste -sd ';')
+          line="$COPIES at once: $seconds s; $(nproc --all) cores, $cpu; scores (count, result): $scores"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Cloud match::$line"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: match-replay
+          name: match-replays-${{ matrix.copies }}
           path: replays/cloud_match/
           if-no-files-found: error
