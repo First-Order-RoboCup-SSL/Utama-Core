@@ -15,3 +15,15 @@ public, like the repo.
 - **No health check.** Matches between two opponents are skipped (`evaluate.py --verdict-only`): no verdict
   uses them. For the health check run `pixi run evaluate` without a name.
 - Every run plays every match it needs: results are not kept between runs.
+
+## TODO
+
+- **More useful display at the end of a run**, and progress in one place while it plays. Today each machine
+  shows its scores in its own log, and on the run's page only when it has finished.
+- **More opponents or rounds.** Moving from one laptop to many machines means we can play more matches:
+  `--all`, or a larger core.
+- **Our own server (AWS or another VM)** with a web page: sign in, upload a strategy, see the queue, the
+  estimated time and past evaluations. It costs money and upkeep; reasons to do it are matches too slow
+  here, regular waiting for free machines, verdicts that change with the CPU, or the repo going private.
+- **To confirm: how necessary are health checks?** Evaluations here skip them. Should one always run, and
+  should it be a CI step of its own (for example when shared code changes) instead of part of an evaluation?
